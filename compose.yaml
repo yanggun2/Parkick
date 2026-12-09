@@ -1,0 +1,74 @@
+name: parkick-seminar
+
+x-backend-image: &backend-image
+  image: parkick-backend:seminar
+  build:
+    context: .
+    dockerfile: backend/Dockerfile
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: parkick
+      POSTGRES_DB: parkick
+      POSTGRES_PASSWORD: ${PARKICK_DB_PASSWORD:?Set PARKICK_DB_PASSWORD in .env.docker}
+    volumes:
+      - postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U parkick -d parkick"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  migrate:
+    <<: *backend-image
+    environment:
+      DATABASE_URL: &database-url postgresql://parkick:${PARKICK_DB_PASSWORD:?Set PARKICK_DB_PASSWORD in .env.docker}@db:5432/parkick?schema=public
+    command: ["sh", "-ec", "node /app/node_modules/prisma/build/index.js migrate deploy && node --import tsx scripts/seed-docker.ts"]
+    depends_on:
+      db:
+        condition: service_healthy
+
+  api:
+    <<: *backend-image
+    init: true
+    environment:
+      NODE_ENV: development
+      HOST: 0.0.0.0
+      PORT: 4000
+      FRONTEND_ORIGIN: http://localhost:${PARKICK_PORT:-8082}
+      DATABASE_URL: *database-url
+      REPORT_STORAGE_PROVIDER: local
+      REPORT_STORAGE_DIR: /var/lib/parkick/reports
+      PHONE_ENCRYPTION_KEY: ${PHONE_ENCRYPTION_KEY:?Set PHONE_ENCRYPTION_KEY in .env.docker}
+      PHONE_LOOKUP_HMAC_KEY: ${PHONE_LOOKUP_HMAC_KEY:?Set PHONE_LOOKUP_HMAC_KEY in .env.docker}
+      AI_PROVIDER: mock
+      CHATBOT_PROVIDER: mock
+    volumes:
+      - reports:/var/lib/parkick/reports
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4000/api/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  web:
+    image: parkick-frontend:seminar
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+      args:
+        VITE_NAVER_MAP_CLIENT_ID: ${VITE_NAVER_MAP_CLIENT_ID:-}
+    ports:
+      - "127.0.0.1:${PARKICK_PORT:-8082}:80"
+    depends_on:
+      api:
+        condition: service_healthy
+
+volumes:
+  postgres:
+  reports:
